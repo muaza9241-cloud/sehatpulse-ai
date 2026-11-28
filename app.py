@@ -93,18 +93,16 @@ if st.button("Analyze Vitals Trend with AI", type="primary"):
         )
 
         with st.spinner("Analyzing longitudinal health trends..."):
-         available_models = [m.id for m in client.models.list().data if "whisper" not in m.id and "guard" not in m.id]
-         selected_model = next((m for m in available_models if "70b" in m or "llama" in m), available_models[0])
+            available_models = [m.id for m in client.models.list().data if "whisper" not in m.id and "guard" not in m.id]
+            selected_model = next((m for m in available_models if "70b" in m or "llama" in m), available_models[0])
 
-         completion = client.chat.completions.create(
-             model=selected_model,
-             messages=[
-                 {"role": "system", "content": rules},
-                 {"role": "user", "content": user_prompt}
-             ],
-             temperature=0.3
-         )
-         st.markdown(completion.choices[0].message.content)
-         st.info("⚠️ **Disclaimer:** SehatPulse AI provides preventive wellness insights only and is not a substitute for professional medical advice or diagnosis.")
+            completion = client.chat.completions.create(
+                model=selected_model,
+                messages=[
+                    {"role": "system", "content": rules},
+                    {"role": "user", "content": user_prompt}
+                ],
+                temperature=0.3
+            )
             st.markdown(completion.choices[0].message.content)
             st.info("⚠️ **Disclaimer:** SehatPulse AI provides preventive wellness insights only and is not a substitute for professional medical advice or diagnosis.")
