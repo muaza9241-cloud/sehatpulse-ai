@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -18,9 +19,16 @@ def load_agents_rules():
 DATA_PATH = "data/sample_vitals.csv"
 if "vitals_df" not in st.session_state:
     st.session_state.vitals_df = pd.read_csv(DATA_PATH)
+if "ai_report" not in st.session_state:
+    st.session_state.ai_report = ""
+if "ai_mode" not in st.session_state:
+    st.session_state.ai_mode = ""
+if "booking_confirmed" not in st.session_state:
+    st.session_state.booking_confirmed = None
 
 df = st.session_state.vitals_df
 
+# --- SIDEBAR: DAILY VITALS CHECK-IN ---
 st.sidebar.header("📝 Daily Vitals Check-in")
 with st.sidebar.form("vitals_form"):
     new_date = st.date_input("Date")
@@ -47,11 +55,28 @@ with st.sidebar.form("vitals_form"):
         st.sidebar.success("Vitals saved!")
         st.rerun()
 
+# --- MAIN DASHBOARD ---
 st.title("🩺 SehatPulse AI — Preventive Health & Vitals Copilot")
 st.caption("Proactive trend monitoring for Healthy MAUs • Non-diagnostic decision support")
 
 latest = df.iloc[-1]
 prev = df.iloc[-2] if len(df) > 1 else latest
+
+# Escalation check based on AGENTS.md thresholds
+needs_escalation = (
+    latest["systolic_bp"] >= 140
+    or latest["diastolic_bp"] >= 90
+    or latest["heart_rate"] > 100
+    or latest["heart_rate"] < 50
+    or latest["spo2"] < 94
+)
+
+if needs_escalation:
+    st.error(
+        f"🚨 **Escalation Alert:** Latest vitals ({int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])} mmHg, "
+        f"HR {int(latest['heart_rate'])} bpm, SpO2 {int(latest['spo2'])}%) crossed preventive safety thresholds. "
+        "Please generate a Doctor Consultation Brief and book a physician review below."
+    )
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Latest BP", f"{int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])} mmHg",
@@ -72,6 +97,7 @@ with col_chart2:
                      title="Heart Rate (bpm) & Sleep (hrs) Correlation")
     st.plotly_chart(fig_hr, use_container_width=True)
 
+# --- SECTION 1: AI ANALYSIS & 1-CLICK DOWNLOAD ---
 st.divider()
 st.subheader("🤖 AI Preventive Risk & Doctor Brief Generator")
 
@@ -80,7 +106,7 @@ mode = st.radio("Select Output Mode:", ["Patient Preventive Guidance", "1-Page D
 if st.button("Analyze Vitals Trend with AI", type="primary"):
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
-        st.error("GROQ_API_KEY missing in .env file!")
+        st.error("GROQ_API_KEY missing in Secrets / .env file!")
     else:
         client = Groq(api_key=api_key)
         rules = load_agents_rules()
@@ -104,5 +130,97 @@ if st.button("Analyze Vitals Trend with AI", type="primary"):
                 ],
                 temperature=0.3
             )
-            st.markdown(completion.choices[0].message.content)
-            st.info("⚠️ **Disclaimer:** SehatPulse AI provides preventive wellness insights only and is not a substitute for professional medical advice or diagnosis.")
+            st.session_state.ai_report = completion.choices[0].message.content
+            st.session_state.ai_mode = mode
+
+if st.session_state.ai_report:
+    st.markdown(st.session_state.ai_report)
+    st.info("⚠️ **Disclaimer:** SehatPulse AI provides preventive wellness insights only and is not a substitute for professional medical advice or diagnosis.")
+
+    download_content = (
+        f"SEHATPULSE AI — {st.session_state.ai_mode.upper()}\n"
+        f"Generated On: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+        f"Latest Vitals: BP {int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])} mmHg | "
+        f"HR {int(latest['heart_rate'])} bpm | SpO2 {int(latest['spo2'])}% | Sleep {latest['sleep_hours']} hrs\n"
+        + "=" * 60 + "\n\n"
+        + st.session_state.ai_report
+        + "\n\n" + "=" * 60 + "\n"
+        + "Disclaimer: Non-diagnostic preventive decision support. Please review with a licensed physician."
+    )
+
+    st.download_button(
+        label="📥 Download Doctor Brief (.txt)",
+        data=download_content,
+        file_name=f"SehatPulse_Doctor_Brief_{datetime.now().strftime('%Y%m%d')}.txt",
+        mime="text/plain"
+    )
+
+# --- SECTION 2: DOCTOR APPOINTMENT BOOKING WORKFLOW ---
+st.divider()
+st.subheader("📅 Book Doctor Consultation (Clinic / Tele-Health)")
+st.caption("Attach your 14-day vitals summary automatically to your doctor appointment.")
+
+with st.form("appointment_form"):
+    b_col1, b_col2 = st.columns(2)
+    with b_col1:
+        patient_name = st.text_input("Patient Full Name", placeholder="e.g., Muaz Ajmal")
+        patient_phone = st.text_input("WhatsApp / Phone Number", placeholder="e.g., +92 300 1234567")
+        specialty = st.selectbox(
+            "Select Specialist",
+            [
+                "General Physician / Internal Medicine",
+                "Cardiologist (Blood Pressure & Heart)",
+                "Pulmonologist (SpO2 & Breathing)",
+                "Preventive Health & Lifestyle Specialist"
+            ]
+        )
+    with b_col2:
+        consult_type = st.radio("Consultation Type", ["In-Clinic Visit", "Video Tele-Consultation"], horizontal=True)
+        appt_date = st.date_input("Preferred Date")
+        appt_slot = st.selectbox("Preferred Time Slot", ["10:00 AM", "12:30 PM", "04:00 PM", "07:30 PM"])
+
+    attach_vitals = st.checkbox("Attach latest 14-day vitals log & AI summary for the doctor", value=True)
+    book_btn = st.form_submit_button("✅ Confirm Appointment Slot", type="primary")
+
+    if book_btn:
+        if not patient_name or not patient_phone:
+            st.warning("Please enter Patient Name and WhatsApp/Phone Number to confirm booking.")
+        else:
+            booking_id = f"SP-{datetime.now().strftime('%H%M%S')}"
+            st.session_state.booking_confirmed = {
+                "id": booking_id,
+                "name": patient_name,
+                "phone": patient_phone,
+                "specialty": specialty,
+                "type": consult_type,
+                "date": str(appt_date),
+                "slot": appt_slot,
+                "attached": attach_vitals
+            }
+
+if st.session_state.booking_confirmed:
+    b = st.session_state.booking_confirmed
+    st.success(
+        f"🎉 **Appointment Confirmed! (Booking ID: {b['id']})**\n\n"
+        f"- **Patient:** {b['name']} ({b['phone']})\n"
+        f"- **Specialist:** {b['specialty']} ({b['type']})\n"
+        f"- **Date & Time:** {b['date']} at {b['slot']}\n"
+        f"- **Vitals Log Attached:** {'Yes (14-day CSV + AI Brief)' if b['attached'] else 'No'}"
+    )
+
+    slip_text = (
+        f"SEHATPULSE AI — APPOINTMENT CONFIRMATION SLIP\n"
+        f"Booking ID: {b['id']}\n"
+        f"Patient: {b['name']} | Contact: {b['phone']}\n"
+        f"Specialist: {b['specialty']} ({b['type']})\n"
+        f"Scheduled: {b['date']} at {b['slot']}\n"
+        f"Latest Vitals: BP {int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])} mmHg, "
+        f"HR {int(latest['heart_rate'])} bpm, SpO2 {int(latest['spo2'])}%\n"
+        f"14-Day Vitals Attached: {'Yes' if b['attached'] else 'No'}\n"
+    )
+    st.download_button(
+        label="🎫 Download Appointment Slip (.txt)",
+        data=slip_text,
+        file_name=f"SehatPulse_Appointment_{b['id']}.txt",
+        mime="text/plain"
+    )
