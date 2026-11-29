@@ -273,3 +273,5 @@ with st.form("appointment_form"):
                 appt_slot,
                 f"{int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])}",
                 "Yes
+                f"- **Vitals Log Attached:** {'Yes (14-day CSV + AI Brief)' if b['attached'] else 'No'}"
+    )
