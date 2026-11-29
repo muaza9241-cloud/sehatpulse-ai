@@ -2,6 +2,7 @@ import os
 from datetime import datetime
 import pandas as pd
 import plotly.express as px
+import requests
 import streamlit as st
 from dotenv import load_dotenv
 from groq import Groq
@@ -10,15 +11,43 @@ load_dotenv()
 
 st.set_page_config(page_title="SehatPulse AI — Preventive Health Copilot", page_icon="🩺", layout="wide")
 
+GSHEET_URL = os.getenv("GSHEET_WEBHOOK_URL", "")
+
 def load_agents_rules():
     if os.path.exists("AGENTS.md"):
         with open("AGENTS.md", "r", encoding="utf-8") as f:
             return f.read()
     return "You are a preventive health assistant. Never diagnose; always recommend consulting a doctor for abnormal trends."
 
-DATA_PATH = "data/sample_vitals.csv"
+def save_to_gsheet(sheet_name, headers, row):
+    if not GSHEET_URL:
+        return False
+    try:
+        res = requests.post(
+            GSHEET_URL,
+            json={"sheet": sheet_name, "headers": headers, "row": row},
+            timeout=8
+        )
+        return res.status_code == 200
+    except Exception:
+        return False
+
+def load_vitals_data():
+    if GSHEET_URL:
+        try:
+            res = requests.get(GSHEET_URL, timeout=8)
+            rows = res.json()
+            if len(rows) > 1:
+                df_cloud = pd.DataFrame(rows[1:], columns=rows[0])
+                for col in ["systolic_bp", "diastolic_bp", "heart_rate", "spo2", "sleep_hours"]:
+                    df_cloud[col] = pd.to_numeric(df_cloud[col], errors="coerce")
+                return df_cloud.dropna(subset=["systolic_bp"])
+        except Exception:
+            pass
+    return pd.read_csv("data/sample_vitals.csv")
+
 if "vitals_df" not in st.session_state:
-    st.session_state.vitals_df = pd.read_csv(DATA_PATH)
+    st.session_state.vitals_df = load_vitals_data()
 if "ai_report" not in st.session_state:
     st.session_state.ai_report = ""
 if "ai_mode" not in st.session_state:
@@ -31,6 +60,7 @@ df = st.session_state.vitals_df
 # --- SIDEBAR: DAILY VITALS CHECK-IN ---
 st.sidebar.header("📝 Daily Vitals Check-in")
 with st.sidebar.form("vitals_form"):
+    user_id = st.text_input("Your Name / ID", value="Guest User")
     new_date = st.date_input("Date")
     sys_bp = st.number_input("Systolic BP (mmHg)", min_value=80, max_value=220, value=122)
     dia_bp = st.number_input("Diastolic BP (mmHg)", min_value=50, max_value=140, value=80)
@@ -41,28 +71,27 @@ with st.sidebar.form("vitals_form"):
     submitted = st.form_submit_button("Log Today's Vitals")
 
     if submitted:
-        new_row = pd.DataFrame([{
-            "date": str(new_date),
-            "systolic_bp": sys_bp,
-            "diastolic_bp": dia_bp,
-            "heart_rate": hr,
-            "spo2": spo2,
-            "sleep_hours": sleep,
-            "notes": notes
-        }])
+        headers = ["date", "systolic_bp", "diastolic_bp", "heart_rate", "spo2", "sleep_hours", "notes", "user_id"]
+        row_values = [str(new_date), int(sys_bp), int(dia_bp), int(hr), int(spo2), float(sleep), notes, user_id]
+
+        new_row = pd.DataFrame([dict(zip(headers, row_values))])
         st.session_state.vitals_df = pd.concat([df, new_row], ignore_index=True)
-        st.session_state.vitals_df.to_csv(DATA_PATH, index=False)
-        st.sidebar.success("Vitals saved!")
+
+        if save_to_gsheet("Vitals", headers, row_values):
+            st.sidebar.success("✅ Saved to Google Sheets!")
+        else:
+            st.session_state.vitals_df.to_csv("data/sample_vitals.csv", index=False)
+            st.sidebar.success("Vitals saved locally!")
         st.rerun()
 
 # --- MAIN DASHBOARD ---
 st.title("🩺 SehatPulse AI — Preventive Health & Vitals Copilot")
-st.caption("Proactive trend monitoring for Healthy MAUs • Non-diagnostic decision support")
+db_status = "🟢 Cloud Database Connected (Google Sheets)" if GSHEET_URL else "🟡 Demo Mode (Local CSV)"
+st.caption(f"Proactive trend monitoring & Urdu Voice Copilot • {db_status}")
 
 latest = df.iloc[-1]
 prev = df.iloc[-2] if len(df) > 1 else latest
 
-# Escalation check based on AGENTS.md thresholds
 needs_escalation = (
     latest["systolic_bp"] >= 140
     or latest["diastolic_bp"] >= 90
@@ -97,7 +126,52 @@ with col_chart2:
                      title="Heart Rate (bpm) & Sleep (hrs) Correlation")
     st.plotly_chart(fig_hr, use_container_width=True)
 
-# --- SECTION 1: AI ANALYSIS & 1-CLICK DOWNLOAD ---
+# --- SECTION 1: URDU VOICE COPILOT (BOL KAR POOCHEIN) ---
+st.divider()
+st.subheader("🎙️ Urdu Voice Health Copilot (بول کر اپنا سوال پوچھیں)")
+st.caption("Mic button daba kar Urdu ya English mein apne BP, neend, ya vitals ke baray mein poochein.")
+
+audio_bytes = st.audio_input("Record your voice question in Urdu / English")
+
+if audio_bytes is not None:
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        st.error("GROQ_API_KEY missing in Secrets!")
+    else:
+        client = Groq(api_key=api_key)
+        rules = load_agents_rules()
+        with st.spinner("Aapki aawaz samajh kar jawab tayyar ho raha hai..."):
+            transcription = client.audio.transcriptions.create(
+                file=("voice_query.wav", audio_bytes.read()),
+                model="whisper-large-v3-turbo",
+                prompt="Urdu and English medical vitals conversation: blood pressure, BP, heart rate, sleep, sugar, sehat."
+            )
+            user_spoken_text = transcription.text
+            st.info(f"🗣️ **Aapne Kaha:** {user_spoken_text}")
+
+            available_models = [m.id for m in client.models.list().data if "whisper" not in m.id and "guard" not in m.id]
+            selected_model = next((m for m in available_models if "70b" in m or "llama" in m), available_models[0])
+
+            csv_context = df.tail(7).to_csv(index=False)
+            voice_prompt = (
+                f"The patient asked via voice: '{user_spoken_text}'\n\n"
+                f"Their recent 7-day vitals log:\n{csv_context}\n\n"
+                "Reply in simple, empathetic Urdu (or Roman Urdu if query is in Roman Urdu/English) matching the user's language. "
+                "Follow all strict non-diagnostic safety rules and escalate to a doctor if vitals are high."
+            )
+
+            voice_reply = client.chat.completions.create(
+                model=selected_model,
+                messages=[
+                    {"role": "system", "content": rules},
+                    {"role": "user", "content": voice_prompt}
+                ],
+                temperature=0.3
+            )
+            st.success("🩺 **SehatPulse Voice Assistant:**")
+            st.markdown(voice_reply.choices[0].message.content)
+
+# --- SECTION 2: AI ANALYSIS & 1-CLICK DOWNLOAD ---
 st.divider()
 st.subheader("🤖 AI Preventive Risk & Doctor Brief Generator")
 
@@ -155,7 +229,7 @@ if st.session_state.ai_report:
         mime="text/plain"
     )
 
-# --- SECTION 2: DOCTOR APPOINTMENT BOOKING WORKFLOW ---
+# --- SECTION 3: DOCTOR APPOINTMENT BOOKING WORKFLOW ---
 st.divider()
 st.subheader("📅 Book Doctor Consultation (Clinic / Tele-Health)")
 st.caption("Attach your 14-day vitals summary automatically to your doctor appointment.")
@@ -187,40 +261,15 @@ with st.form("appointment_form"):
             st.warning("Please enter Patient Name and WhatsApp/Phone Number to confirm booking.")
         else:
             booking_id = f"SP-{datetime.now().strftime('%H%M%S')}"
-            st.session_state.booking_confirmed = {
-                "id": booking_id,
-                "name": patient_name,
-                "phone": patient_phone,
-                "specialty": specialty,
-                "type": consult_type,
-                "date": str(appt_date),
-                "slot": appt_slot,
-                "attached": attach_vitals
-            }
-
-if st.session_state.booking_confirmed:
-    b = st.session_state.booking_confirmed
-    st.success(
-        f"🎉 **Appointment Confirmed! (Booking ID: {b['id']})**\n\n"
-        f"- **Patient:** {b['name']} ({b['phone']})\n"
-        f"- **Specialist:** {b['specialty']} ({b['type']})\n"
-        f"- **Date & Time:** {b['date']} at {b['slot']}\n"
-        f"- **Vitals Log Attached:** {'Yes (14-day CSV + AI Brief)' if b['attached'] else 'No'}"
-    )
-
-    slip_text = (
-        f"SEHATPULSE AI — APPOINTMENT CONFIRMATION SLIP\n"
-        f"Booking ID: {b['id']}\n"
-        f"Patient: {b['name']} | Contact: {b['phone']}\n"
-        f"Specialist: {b['specialty']} ({b['type']})\n"
-        f"Scheduled: {b['date']} at {b['slot']}\n"
-        f"Latest Vitals: BP {int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])} mmHg, "
-        f"HR {int(latest['heart_rate'])} bpm, SpO2 {int(latest['spo2'])}%\n"
-        f"14-Day Vitals Attached: {'Yes' if b['attached'] else 'No'}\n"
-    )
-    st.download_button(
-        label="🎫 Download Appointment Slip (.txt)",
-        data=slip_text,
-        file_name=f"SehatPulse_Appointment_{b['id']}.txt",
-        mime="text/plain"
-    )
+            appt_headers = ["booking_id", "booked_at", "patient_name", "phone", "specialty", "type", "date", "slot", "latest_bp", "attached"]
+            appt_row = [
+                booking_id,
+                datetime.now().strftime("%Y-%m-%d %H:%M"),
+                patient_name,
+                patient_phone,
+                specialty,
+                consult_type,
+                str(appt_date),
+                appt_slot,
+                f"{int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])}",
+                "Yes
