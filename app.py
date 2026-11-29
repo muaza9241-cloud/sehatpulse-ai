@@ -126,7 +126,7 @@ with col_chart2:
                      title="Heart Rate (bpm) & Sleep (hrs) Correlation")
     st.plotly_chart(fig_hr, use_container_width=True)
 
-# --- SECTION 1: URDU VOICE COPILOT (BOL KAR POOCHEIN) ---
+# --- SECTION 1: URDU VOICE COPILOT ---
 st.divider()
 st.subheader("🎙️ Urdu Voice Health Copilot (بول کر اپنا سوال پوچھیں)")
 st.caption("Mic button daba kar Urdu ya English mein apne BP, neend, ya vitals ke baray mein poochein.")
@@ -272,6 +272,6 @@ with st.form("appointment_form"):
                 str(appt_date),
                 appt_slot,
                 f"{int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])}",
-                "Yes
-                f"- **Vitals Log Attached:** {'Yes (14-day CSV + AI Brief)' if b['attached'] else 'No'}"
-    )
+                "Yes" if attach_vitals else "No"
+            ]
+            save_to_gsheet
