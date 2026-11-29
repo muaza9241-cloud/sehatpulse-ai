@@ -87,7 +87,7 @@ with st.sidebar.form("vitals_form"):
 # --- MAIN DASHBOARD ---
 st.title("🩺 SehatPulse AI — Preventive Health & Vitals Copilot")
 db_status = "🟢 Cloud Database Connected (Google Sheets)" if GSHEET_URL else "🟡 Demo Mode (Local CSV)"
-st.caption(f"Proactive trend monitoring & Urdu Voice Copilot • {db_status}")
+st.caption(f"Proactive trend monitoring & Bilingual Voice Copilot • {db_status}")
 
 latest = df.iloc[-1]
 prev = df.iloc[-2] if len(df) > 1 else latest
@@ -126,12 +126,12 @@ with col_chart2:
                      title="Heart Rate (bpm) & Sleep (hrs) Correlation")
     st.plotly_chart(fig_hr, use_container_width=True)
 
-# --- SECTION 1: URDU VOICE COPILOT ---
+# --- SECTION 1: BILINGUAL VOICE COPILOT (URDU + ENGLISH) ---
 st.divider()
-st.subheader("🎙️ Urdu Voice Health Copilot (بول کر اپنا سوال پوچھیں)")
+st.subheader("🎙️ Voice Health Copilot (Urdu & English — Bol Kar Poochein)")
 st.caption("Mic button daba kar Urdu ya English mein apne BP, neend, ya vitals ke baray mein poochein.")
 
-audio_bytes = st.audio_input("Record your voice question in Urdu / English")
+audio_bytes = st.audio_input("Record your voice question in Urdu or English")
 
 if audio_bytes is not None:
     api_key = os.getenv("GROQ_API_KEY")
@@ -144,32 +144,39 @@ if audio_bytes is not None:
             transcription = client.audio.transcriptions.create(
                 file=("voice_query.wav", audio_bytes.read()),
                 model="whisper-large-v3-turbo",
-                prompt="Urdu and English medical vitals conversation: blood pressure, BP, heart rate, sleep, sugar, sehat."
+                prompt="Urdu and English medical vitals conversation: blood pressure, BP, heart rate, oxygen SpO2, neend, sleep."
             )
-            user_spoken_text = transcription.text
-            st.info(f"🗣️ **Aapne Kaha:** {user_spoken_text}")
+            user_spoken_text = transcription.text.strip()
 
-            available_models = [m.id for m in client.models.list().data if "whisper" not in m.id and "guard" not in m.id]
-            selected_model = next((m for m in available_models if "70b" in m or "llama" in m), available_models[0])
+            if len(user_spoken_text) < 4 or user_spoken_text.lower() in ["thank you.", "thank you", "شکریہ"]:
+                st.warning("⚠️ Aawaz saaf record nahi hui. Mic button daba kar 1 second baad zara oonchi aawaz mein bolein.")
+            else:
+                st.info(f"🗣️ **You Said / Aapne Kaha:** {user_spoken_text}")
 
-            csv_context = df.tail(7).to_csv(index=False)
-            voice_prompt = (
-                f"The patient asked via voice: '{user_spoken_text}'\n\n"
-                f"Their recent 7-day vitals log:\n{csv_context}\n\n"
-                "Reply in simple, empathetic Urdu (or Roman Urdu if query is in Roman Urdu/English) matching the user's language. "
-                "Follow all strict non-diagnostic safety rules and escalate to a doctor if vitals are high."
-            )
+                available_models = [m.id for m in client.models.list().data if "whisper" not in m.id and "guard" not in m.id]
+                selected_model = next((m for m in available_models if "70b" in m or "llama" in m), available_models[0])
 
-            voice_reply = client.chat.completions.create(
-                model=selected_model,
-                messages=[
-                    {"role": "system", "content": rules},
-                    {"role": "user", "content": voice_prompt}
-                ],
-                temperature=0.3
-            )
-            st.success("🩺 **SehatPulse Voice Assistant:**")
-            st.markdown(voice_reply.choices[0].message.content)
+                csv_context = df.tail(7).to_csv(index=False)
+                voice_prompt = (
+                    f"The patient asked via voice: '{user_spoken_text}'\n\n"
+                    f"Their recent 7-day vitals log:\n{csv_context}\n\n"
+                    "Language rule: If the user spoke in English, reply in clear English. "
+                    "If the user spoke in Urdu/Hindi, reply clearly in **Roman Urdu** (using English alphabet, e.g., 'Aapka BP 144/92 hai...'). "
+                    "Keep the answer concise (4-5 bullet points), empathetic, non-diagnostic, and advise seeing a doctor if vitals cross safe limits."
+                )
+
+                voice_reply = client.chat.completions.create(
+                    model=selected_model,
+                    messages=[
+                        {"role": "system", "content": rules},
+                        {"role": "user", "content": voice_prompt}
+                    ],
+                    temperature=0.3,
+                    frequency_penalty=0.6,
+                    max_tokens=350
+                )
+                st.success("🩺 **SehatPulse Voice Assistant:**")
+                st.markdown(voice_reply.choices[0].message.content)
 
 # --- SECTION 2: AI ANALYSIS & 1-CLICK DOWNLOAD ---
 st.divider()
@@ -274,4 +281,26 @@ with st.form("appointment_form"):
                 f"{int(latest['systolic_bp'])}/{int(latest['diastolic_bp'])}",
                 "Yes" if attach_vitals else "No"
             ]
-            save_to_gsheet
+            save_to_gsheet("Appointments", appt_headers, appt_row)
+
+            st.session_state.booking_confirmed = {
+                "id": booking_id,
+                "name": patient_name,
+                "phone": patient_phone,
+                "specialty": specialty,
+                "type": consult_type,
+                "date": str(appt_date),
+                "slot": appt_slot,
+                "attached": attach_vitals
+            }
+
+if st.session_state.booking_confirmed:
+    b = st.session_state.booking_confirmed
+    status_txt = "Yes (14-day CSV + AI Brief)" if b["attached"] else "No"
+    st.success(
+        f"🎉 **Appointment Confirmed! (Booking ID: {b['id']})**\n\n"
+        f"- **Patient:** {b['name']} ({b['phone']})\n"
+        f"- **Specialist:** {b['specialty']} ({b['type']})\n"
+        f"- **Date & Time:** {b['date']} at {b['slot']}\n"
+        f"- **Vitals Log Attached:** {status_txt}"
+    )
